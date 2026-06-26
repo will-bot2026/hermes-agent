@@ -292,7 +292,16 @@ TOOL_USE_ENFORCEMENT_GUIDANCE = (
 
 # Model name substrings that trigger tool-use enforcement guidance.
 # Add new patterns here when a model family needs explicit steering.
-TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm", "qwen", "deepseek")
+TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm", "qwen", "deepseek", "ornith")
+
+LOCAL_TEXT_TOOL_CALL_GUIDANCE = (
+    "# Local model tool-call format\n"
+    "When running on a local OpenAI-compatible endpoint and you need a tool, "
+    "emit only a tool-call payload — no prose, Markdown, or code fences. Use "
+    "either `<tool_call>{\"name\":\"tool_name\",\"arguments\":{...}}</tool_call>` "
+    "or bare JSON `{\"name\":\"tool_name\",\"arguments\":{...}}`. After tool "
+    "results are returned, answer normally. If no tool is needed, reply normally."
+)
 
 # Universal "finish the job" guidance — applied to ALL models, not gated
 # by model family.  Addresses two cross-model failure modes:

@@ -1244,6 +1244,21 @@ class TestToolUseEnforcementConfig:
         prompt = agent._build_system_prompt()
         assert TOOL_USE_ENFORCEMENT_GUIDANCE in prompt
 
+    def test_auto_injects_for_ornith(self):
+        """Ornith is Qwen-derived and needs the same explicit tool-use steering."""
+        from agent.prompt_builder import TOOL_USE_ENFORCEMENT_GUIDANCE
+        agent = self._make_agent(model="ornith-1.0-9b-q4km-64k-tools", tool_use_enforcement="auto")
+        prompt = agent._build_system_prompt()
+        assert TOOL_USE_ENFORCEMENT_GUIDANCE in prompt
+
+    def test_local_endpoint_injects_text_tool_call_format(self):
+        """Local Ollama-style endpoints may need textual XML/JSON tool calls parsed."""
+        from agent.prompt_builder import LOCAL_TEXT_TOOL_CALL_GUIDANCE
+        agent = self._make_agent(model="ornith-1.0-9b-q4km-64k-tools", tool_use_enforcement="auto")
+        agent.base_url = "http://127.0.0.1:11434/v1"
+        prompt = agent._build_system_prompt()
+        assert LOCAL_TEXT_TOOL_CALL_GUIDANCE in prompt
+
     def test_auto_injects_execution_guidance_for_grok(self):
         """Grok also gets OPENAI_MODEL_EXECUTION_GUIDANCE (verification,
         mandatory_tool_use, act_dont_ask). Same failure modes as GPT in

@@ -10,6 +10,8 @@ reasoning configuration, temperature handling, and extra_body assembly.
 """
 
 import copy
+import json
+import re
 from typing import Any, Dict
 
 from agent.lmstudio_reasoning import resolve_lmstudio_effort
@@ -115,7 +117,131 @@ def _model_consumes_thought_signature(model: Any) -> bool:
     return "gemini" in m or "gemma" in m
 
 
+def _coerce_text_tool_arguments(value: Any) -> str:
+    """Return a JSON-object string for a text-emitted tool call's arguments."""
+    if value is None or value == "":
+        return "{}"
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return "{}"
+        try:
+            parsed = json.loads(stripped)
+        except Exception:
+            return json.dumps({"value": stripped})
+        if isinstance(parsed, dict):
+            return json.dumps(parsed, ensure_ascii=False)
+        return json.dumps({"value": parsed}, ensure_ascii=False)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return json.dumps({"value": value}, ensure_ascii=False)
+
+
+def _tool_call_from_payload(payload: Any, index: int) -> ToolCall | None:
+    """Build a ToolCall from common open-model text tool-call JSON shapes.
+
+    Local models that do not support provider-native tool calling often follow
+    the prompt and emit the tool call as text instead.  Accept only compact,
+    high-confidence shapes so ordinary prose does not become a side effect:
+
+    * {"name": "tool", "arguments": {...}}
+    * {"tool": "tool", "args": {...}}
+    * OpenAI-ish {"type":"function","function":{"name":"tool", ...}}
+    """
+    if not isinstance(payload, dict):
+        return None
+
+    name: Any = None
+    arguments: Any = None
+    fn = payload.get("function")
+    if isinstance(fn, dict):
+        name = fn.get("name")
+        arguments = fn.get("arguments")
+    if not name:
+        name = payload.get("name") or payload.get("tool") or payload.get("function_name")
+        arguments = (
+            payload.get("arguments")
+            if "arguments" in payload
+            else payload.get("args") if "args" in payload else payload.get("parameters")
+        )
+
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return ToolCall(
+        id=f"call_text_{index}",
+        name=name.strip(),
+        arguments=_coerce_text_tool_arguments(arguments),
+    )
+
+
+def _extract_json_objects(text: str) -> list[Any]:
+    """Extract balanced top-level JSON objects from *text*.
+
+    Uses JSONDecoder.raw_decode at every ``{`` rather than regex so nested
+    arguments are handled correctly.  The caller still applies strict shape
+    checks before treating anything as a tool call.
+    """
+    decoder = json.JSONDecoder()
+    out: list[Any] = []
+    for match in re.finditer(r"\{", text):
+        try:
+            obj, _end = decoder.raw_decode(text[match.start():])
+        except Exception:
+            continue
+        out.append(obj)
+    return out
+
+
+def _parse_text_tool_calls(content: str | None) -> list[ToolCall] | None:
+    """Parse high-confidence tool calls emitted as assistant text.
+
+    This is intentionally opt-in from the agent loop and currently aimed at
+    local/OpenAI-compatible endpoints (Ollama, llama.cpp, vLLM) where the server
+    may advertise tools but the model still emits XML/JSON in content.  We only
+    parse when the content is *nothing but* a tool-call block, bare JSON object,
+    or a list of such objects.
+    """
+    if not isinstance(content, str) or not content.strip():
+        return None
+    text = content.strip()
+
+    payloads: list[Any] = []
+    blocks = re.findall(r"<tool_call\b[^>]*>(.*?)</tool_call>", text, flags=re.DOTALL | re.IGNORECASE)
+    if blocks:
+        # Do not mix prose plus tool XML; require the XML blocks to account for
+        # the whole payload apart from whitespace/code fences.
+        remainder = re.sub(r"<tool_call\b[^>]*>.*?</tool_call>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+        if remainder:
+            return None
+        for block in blocks:
+            objs = _extract_json_objects(block)
+            if objs:
+                payloads.append(objs[0])
+    else:
+        # Strip a single fenced code wrapper around JSON if present.
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+        if fenced:
+            text = fenced.group(1).strip()
+        try:
+            parsed = json.loads(text)
+        except Exception:
+            return None
+        if isinstance(parsed, list):
+            payloads = parsed
+        else:
+            payloads = [parsed]
+
+    calls: list[ToolCall] = []
+    for payload in payloads:
+        call = _tool_call_from_payload(payload, len(calls))
+        if call is None:
+            return None
+        calls.append(call)
+    return calls or None
+
+
 class ChatCompletionsTransport(ProviderTransport):
+
     """Transport for api_mode='chat_completions'.
 
     The default path for OpenAI-compatible providers.
@@ -675,6 +801,14 @@ class ChatCompletionsTransport(ProviderTransport):
         # loop's refusal handler surfaces it clearly and stops. ``refusal`` is
         # ``None`` for normal responses, so this is a no-op in the common case.
         content = msg.content
+        if tool_calls is None and kwargs.get("parse_text_tool_calls"):
+            parsed_tool_calls = _parse_text_tool_calls(content)
+            if parsed_tool_calls:
+                tool_calls = parsed_tool_calls
+                content = None
+                if finish_reason in (None, "stop"):
+                    finish_reason = "tool_calls"
+
         refusal = getattr(msg, "refusal", None)
         if refusal is None and hasattr(msg, "model_extra"):
             _msg_extra = getattr(msg, "model_extra", None) or {}

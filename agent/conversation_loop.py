@@ -3772,6 +3772,14 @@ def run_conversation(
             _normalize_kwargs = {}
             if agent.api_mode == "anthropic_messages":
                 _normalize_kwargs["strip_tool_prefix"] = agent._is_anthropic_oauth
+            if (
+                agent.api_mode == "chat_completions"
+                and getattr(agent, "tools", None)
+                and str(getattr(agent, "base_url", "") or "").rstrip("/").lower().startswith((
+                    "http://127.0.0.1", "http://localhost", "http://0.0.0.0"
+                ))
+            ):
+                _normalize_kwargs["parse_text_tool_calls"] = True
             normalized = _transport.normalize_response(response, **_normalize_kwargs)
             assistant_message = normalized
             finish_reason = normalized.finish_reason

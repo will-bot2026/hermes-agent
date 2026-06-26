@@ -27,6 +27,7 @@ from agent.prompt_builder import (
     TOOL_USE_ENFORCEMENT_GUIDANCE,
     TOOL_USE_ENFORCEMENT_MODELS,
     OPENAI_MODEL_EXECUTION_GUIDANCE,
+    LOCAL_TEXT_TOOL_CALL_GUIDANCE,
     PARALLEL_TOOL_CALL_GUIDANCE,
     GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     MEMORY_GUIDANCE,
@@ -1439,10 +1440,19 @@ class TestBuildSkillsSystemPromptConditional:
 
 
 # =========================================================================
+# Local/open-model tool-call guidance
+# =========================================================================
+class TestLocalTextToolCallGuidance:
+    def test_guidance_is_short_and_explicit(self):
+        assert "<tool_call>" in LOCAL_TEXT_TOOL_CALL_GUIDANCE
+        assert '"name"' in LOCAL_TEXT_TOOL_CALL_GUIDANCE
+        assert '"arguments"' in LOCAL_TEXT_TOOL_CALL_GUIDANCE
+        assert len(LOCAL_TEXT_TOOL_CALL_GUIDANCE) < 700
+
+
+# =========================================================================
 # Tool-use enforcement guidance
 # =========================================================================
-
-
 class TestToolUseEnforcementGuidance:
     def test_guidance_mentions_tool_calls(self):
         assert "tool call" in TOOL_USE_ENFORCEMENT_GUIDANCE.lower()
@@ -1468,6 +1478,9 @@ class TestToolUseEnforcementGuidance:
 
     def test_enforcement_models_includes_deepseek(self):
         assert "deepseek" in TOOL_USE_ENFORCEMENT_MODELS
+
+    def test_enforcement_models_includes_ornith(self):
+        assert "ornith" in TOOL_USE_ENFORCEMENT_MODELS
 
     def test_enforcement_models_is_tuple(self):
         assert isinstance(TOOL_USE_ENFORCEMENT_MODELS, tuple)

@@ -978,6 +978,66 @@ class TestChatCompletionsNormalize:
         assert nr.content in (None, "")
         assert nr.provider_data == {"refusal": "cannot continue"}
 
+    def test_text_tool_call_xml_parsed_when_opted_in(self, transport):
+        """Local Ollama-style models may emit tool calls as XML text even when
+        the OpenAI-compatible server advertises tools.  Opt-in parsing converts
+        a pure <tool_call> block into the same normalized tool-call shape.
+        """
+        r = SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(
+                    content='<tool_call>\n{"name":"terminal","arguments":{"command":"pwd"}}\n</tool_call>',
+                    tool_calls=None,
+                    reasoning_content=None,
+                    refusal=None,
+                ),
+                finish_reason="stop",
+            )],
+            usage=None,
+        )
+        nr = transport.normalize_response(r, parse_text_tool_calls=True)
+        assert nr.finish_reason == "tool_calls"
+        assert nr.content is None
+        assert nr.tool_calls and nr.tool_calls[0].name == "terminal"
+        assert nr.tool_calls[0].arguments == '{"command": "pwd"}'
+
+    def test_bare_text_tool_json_parsed_when_opted_in(self, transport):
+        r = SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(
+                    content='{"name":"read_file","arguments":{"path":"/tmp/x"}}',
+                    tool_calls=None,
+                    reasoning_content=None,
+                    refusal=None,
+                ),
+                finish_reason="stop",
+            )],
+            usage=None,
+        )
+        nr = transport.normalize_response(r, parse_text_tool_calls=True)
+        assert nr.finish_reason == "tool_calls"
+        assert nr.tool_calls and nr.tool_calls[0].name == "read_file"
+        assert nr.tool_calls[0].arguments == '{"path": "/tmp/x"}'
+
+    def test_text_tool_call_parser_ignores_mixed_prose(self, transport):
+        """Do not turn explanations that happen to contain JSON into side effects."""
+        r = SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(
+                    content='I would call {"name":"terminal","arguments":{"command":"pwd"}} now.',
+                    tool_calls=None,
+                    reasoning_content=None,
+                    refusal=None,
+                ),
+                finish_reason="stop",
+            )],
+            usage=None,
+        )
+        nr = transport.normalize_response(r, parse_text_tool_calls=True)
+        assert nr.finish_reason == "stop"
+        assert nr.tool_calls is None
+        assert nr.content.startswith("I would call")
+
 
 class TestChatCompletionsCacheStats:
 
