@@ -51,6 +51,7 @@ from agent.model_metadata import (
     estimate_messages_tokens_rough,
     estimate_request_tokens_rough,
     get_context_length_from_provider_error,
+    is_local_endpoint,
     parse_available_output_tokens_from_error,
     save_context_length,
 )
@@ -102,46 +103,64 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
 
 
 def _ollama_context_limit_error(agent: Any, request_tokens: int) -> Optional[str]:
-    """Return a user-facing error when Ollama is loaded with too little context."""
+    """Return a user-facing error when Ollama's runtime context cannot fit.
+
+    Historically this refused any tool-enabled Ollama model below
+    ``MINIMUM_CONTEXT_LENGTH`` (64k). That is safe, but it makes CPU-local
+    models like Ornith unusably slow even for tiny, single-tool smoke tests.
+    What actually matters at runtime is whether the current request plus a
+    conservative response/tool-result reserve fits inside the loaded num_ctx.
+    """
     if not getattr(agent, "tools", None):
         return None
 
     runtime_ctx = getattr(agent, "_ollama_num_ctx", None)
     if not isinstance(runtime_ctx, int) or runtime_ctx <= 0:
         return None
-    if runtime_ctx >= MINIMUM_CONTEXT_LENGTH:
+
+    tool_count = len(getattr(agent, "tools", None) or [])
+    # Reserve space for the model's tool-call JSON / final prose and the next
+    # appended tool result. Keep this conservative enough to avoid llama.cpp's
+    # silent context truncation while still allowing intentionally small local
+    # contexts when the actual request is small.
+    reserve_tokens = max(2048, min(8192, 1024 + (tool_count * 256)))
+    required_tokens = int(request_tokens or 0) + reserve_tokens
+    safe_runtime_ctx = int(runtime_ctx * 0.90)
+    if required_tokens <= safe_runtime_ctx:
         return None
 
     model = getattr(agent, "model", "") or "the selected model"
     base_url = getattr(agent, "base_url", "") or "unknown base URL"
     provider = getattr(agent, "provider", "") or "unknown"
-    tool_count = len(getattr(agent, "tools", None) or [])
 
     logger.warning(
-        "Ollama runtime context too small for Hermes tool use: "
+        "Ollama runtime context too small for Hermes request: "
         "model=%s provider=%s base_url=%s runtime_context=%d "
-        "minimum_context=%d estimated_request_tokens=%d tool_count=%d "
-        "session=%s",
+        "estimated_request_tokens=%d reserve_tokens=%d required_tokens=%d "
+        "tool_count=%d session=%s",
         model,
         provider,
         base_url,
         runtime_ctx,
-        MINIMUM_CONTEXT_LENGTH,
         request_tokens,
+        reserve_tokens,
+        required_tokens,
         tool_count,
         getattr(agent, "session_id", None) or "none",
     )
 
+    suggested_ctx = max(MINIMUM_CONTEXT_LENGTH, required_tokens)
     return (
         f"Ollama loaded `{model}` with only {runtime_ctx:,} tokens of runtime "
-        f"context, but Hermes needs at least {MINIMUM_CONTEXT_LENGTH:,} tokens "
-        "for reliable tool use.\n\n"
+        f"context, but this Hermes request needs about {required_tokens:,} "
+        f"tokens ({request_tokens:,} request + {reserve_tokens:,} reserve) for "
+        "reliable tool use.\n\n"
         "Increase the Ollama context for this model and restart/reload the "
-        "model before trying again. A known-good starting point is 65,536 "
-        "tokens. In Hermes config, set `model.ollama_num_ctx: 65536` "
-        "(and `model.context_length: 65536` if you also override the displayed "
-        "model context). If you manage the model through an Ollama Modelfile, "
-        "set `PARAMETER num_ctx 65536` there instead."
+        f"model before trying again. A safe setting is `model.ollama_num_ctx: "
+        f"{suggested_ctx}` (and `model.context_length: {suggested_ctx}` if you "
+        "also override the displayed model context). If you manage the model "
+        "through an Ollama Modelfile, set `PARAMETER num_ctx "
+        f"{suggested_ctx}` there instead."
     )
 
 
@@ -3775,9 +3794,7 @@ def run_conversation(
             if (
                 agent.api_mode == "chat_completions"
                 and getattr(agent, "tools", None)
-                and str(getattr(agent, "base_url", "") or "").rstrip("/").lower().startswith((
-                    "http://127.0.0.1", "http://localhost", "http://0.0.0.0"
-                ))
+                and is_local_endpoint(getattr(agent, "base_url", "") or "")
             ):
                 _normalize_kwargs["parse_text_tool_calls"] = True
             normalized = _transport.normalize_response(response, **_normalize_kwargs)

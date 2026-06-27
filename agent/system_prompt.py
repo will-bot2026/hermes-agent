@@ -44,6 +44,7 @@ from agent.prompt_builder import (
     TOOL_USE_ENFORCEMENT_MODELS,
     drain_truncation_warnings,
 )
+from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, is_local_endpoint
 from agent.runtime_cwd import resolve_context_cwd
 
 
@@ -148,8 +149,42 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # ── Stable tier ────────────────────────────────────────────────
     stable_parts: List[str] = []
 
-    # Try SOUL.md as primary identity unless the caller explicitly skipped it.
-    # Some execution modes (cron) still want HERMES_HOME persona while keeping
+    runtime_ctx = getattr(agent, "_ollama_num_ctx", None)
+    use_compact_local_prompt = (
+        agent.valid_tool_names
+        and is_local_endpoint(getattr(agent, "base_url", "") or "")
+        and isinstance(runtime_ctx, int)
+        and runtime_ctx > 0
+        and runtime_ctx < MINIMUM_CONTEXT_LENGTH
+    )
+    if use_compact_local_prompt:
+        stable_parts.extend([
+            "You are Hermes Agent. Be concise, use tools when needed, and report only real tool results.",
+            LOCAL_TEXT_TOOL_CALL_GUIDANCE
+            + "\nAvailable tools:\n<tools>\n"
+            + format_tools_compact_for_local(agent)
+            + "\n</tools>",
+        ])
+        context_parts: List[str] = []
+        if system_message is not None:
+            context_parts.append(system_message)
+        from hermes_time import now as _hermes_now
+        now = _hermes_now()
+        timestamp_line = f"Conversation started: {now.strftime('%A, %B %d, %Y')}"
+        if agent.pass_session_id and agent.session_id:
+            timestamp_line += f"\nSession ID: {agent.session_id}"
+        if agent.model:
+            timestamp_line += f"\nModel: {agent.model}"
+        if agent.provider:
+            timestamp_line += f"\nProvider: {agent.provider}"
+        return {
+            "stable": "\n\n".join(p.strip() for p in stable_parts if p and p.strip()),
+            "context": "\n\n".join(p.strip() for p in context_parts if p and p.strip()),
+            "volatile": timestamp_line,
+        }
+
+    # SOUL.md / default identity
+
     # cwd project instructions disabled.
     _soul_loaded = False
     if agent.load_soul_identity or not agent.skip_context_files:
@@ -260,7 +295,12 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
 
         _base_url_lower = str(getattr(agent, "base_url", "") or "").rstrip("/").lower()
         if _base_url_lower.startswith(("http://127.0.0.1", "http://localhost", "http://0.0.0.0")):
-            stable_parts.append(LOCAL_TEXT_TOOL_CALL_GUIDANCE)
+            stable_parts.append(
+                LOCAL_TEXT_TOOL_CALL_GUIDANCE
+                + "\nAvailable tools:\n<tools>\n"
+                + agent._format_tools_for_system_message()
+                + "\n</tools>"
+            )
 
     has_skills_tools = any(name in agent.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage'])
     if has_skills_tools:
@@ -533,9 +573,47 @@ def format_tools_for_system_message(agent: Any) -> str:
     return json.dumps(formatted_tools, ensure_ascii=False)
 
 
+def format_tools_compact_for_local(agent: Any) -> str:
+    """Compact tool definitions for small local-model text tool calling.
+
+    Full Hermes tool descriptions are optimized for frontier models and can be
+    thousands of tokens. CPU-local models like Ornith spend minutes prompt-
+    evaluating that text. This format preserves the machine-actionable bits the
+    model needs to emit a valid JSON call: name, short description, parameter
+    names/types/enums, and required fields.
+    """
+    if not getattr(agent, "tools", None):
+        return "[]"
+    compact = []
+    for tool in agent.tools:
+        func = tool.get("function", {}) if isinstance(tool, dict) else {}
+        params = func.get("parameters", {}) if isinstance(func, dict) else {}
+        props = params.get("properties", {}) if isinstance(params, dict) else {}
+        compact_props = {}
+        if isinstance(props, dict):
+            for name, spec in props.items():
+                if not isinstance(spec, dict):
+                    continue
+                item = {"type": spec.get("type", "string")}
+                if "enum" in spec:
+                    item["enum"] = spec.get("enum")
+                compact_props[name] = item
+        desc = str(func.get("description", "") or "").strip().replace("\n", " ")
+        if len(desc) > 180:
+            desc = desc[:177].rstrip() + "..."
+        compact.append({
+            "name": func.get("name", ""),
+            "description": desc,
+            "parameters": compact_props,
+            "required": params.get("required", []) if isinstance(params, dict) else [],
+        })
+    return json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+
+
 __all__ = [
     "build_system_prompt_parts",
     "build_system_prompt",
     "invalidate_system_prompt",
     "format_tools_for_system_message",
+    "format_tools_compact_for_local",
 ]

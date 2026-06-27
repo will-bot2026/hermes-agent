@@ -555,6 +555,18 @@ def interruptible_api_call(agent, api_kwargs: dict):
 def build_api_kwargs(agent, api_messages: list) -> dict:
     """Build the keyword arguments dict for the active API mode."""
     tools_for_api = agent.tools
+    # Local Ollama/open-source models often become dramatically slower or
+    # stall when the OpenAI-compatible ``tools`` parameter is present, even
+    # though the same model follows an XML/JSON tool protocol in text.  For
+    # local chat-completions endpoints, tool definitions are injected into the
+    # system prompt (see agent.system_prompt) and response normalization parses
+    # text-emitted tool calls, so skip the native tools payload.
+    if (
+        agent.api_mode == "chat_completions"
+        and tools_for_api
+        and is_local_endpoint(getattr(agent, "base_url", "") or "")
+    ):
+        tools_for_api = None
 
     if agent.api_mode == "anthropic_messages":
         _transport = agent._get_transport()
